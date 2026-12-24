@@ -1,0 +1,15 @@
+// Plantafari — Configuración de Ferron 2.x (KDL v2)
+// Sirve el frontend compilado (./frontend/dist) y hace reverse proxy de /api hacia el backend en Rust (127.0.0.1:8080).
+// Escucha en el puerto 8081 (no requiere permisos de administrador y permite entrar desde el celular en la red local).
+
+:8081 {
+    root "./frontend/dist"
+
+    location "/api" {
+        proxy "http://127.0.0.1:8080"
+    }
+
+    location "/" {
+        rewrite #"^/[^.]*$"# "/index.html" last=#false directory=#false file=#false
+    }
+}

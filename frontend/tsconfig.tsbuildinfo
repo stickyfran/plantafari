@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/api.ts","./src/main.tsx","./src/types.ts","./src/components/canvasmap.tsx","./src/components/lightspanel.tsx","./src/components/newplantmodal.tsx","./src/components/plantdrawer.tsx","./src/components/zonemodal.tsx"],"version":"5.9.3"}
