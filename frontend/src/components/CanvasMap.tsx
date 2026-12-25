@@ -1,8 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Bug,
+  Check,
+  Copy,
   Droplets,
   Fan,
+  FlaskConical,
   LampCeiling,
   Maximize2,
   Minus,
@@ -14,16 +17,27 @@ import {
   Trash2,
   DoorOpen,
   LayoutGrid,
+  BoxSelect,
 } from 'lucide-react';
+import { PlantIcon, STRAIN_COLORS } from './PlantIcon';
 import type { ElementType, Plant, Zone, ZoneElement } from '../types';
 
 interface CanvasMapProps {
   zone: Zone;
   plants: Plant[];
   editMode: boolean;
+  selectMode: boolean;
   selectedPlantId: number | null;
+  selectedPlantIds: Set<number>;
+  plantColors: Record<number, string>;
+  plantHeights: Record<number, number>;
+  plantGroupBadge: Record<number, { name: string; color: string }>;
+  onSetPlantColor: (plant: Plant, color: string | null, applyToStrain: boolean) => void;
   onSelectPlant: (plantId: number) => void;
+  onToggleSelectPlant: (plantId: number) => void;
+  onSetSelectedPlants: (plantIds: number[], additive: boolean) => void;
   onMovePlant: (plantId: number, x: number, y: number) => void;
+  onDuplicatePlant: (plant: Plant) => void;
   onAddElement: (el: {
     element_type: ElementType;
     x: number;
@@ -53,6 +67,7 @@ const ELEMENT_PRESETS: Array<{
   icon: React.ReactNode;
 }> = [
   { type: 'wall', label: 'Pared', defaultLabel: '', w: 200, h: 16, icon: <Square size={15} /> },
+  { type: 'rect', label: 'Rectángulo planta', defaultLabel: 'Sector', w: 200, h: 140, icon: <BoxSelect size={15} /> },
   { type: 'table', label: 'Bancada', defaultLabel: 'Bancada', w: 220, h: 110, icon: <LayoutGrid size={15} /> },
   { type: 'light', label: 'Luz LED', defaultLabel: 'LED', w: 160, h: 34, icon: <LampCeiling size={15} /> },
   { type: 'fan', label: 'Ventilador', defaultLabel: 'Ventilador', w: 64, h: 64, icon: <Fan size={15} /> },
@@ -84,9 +99,12 @@ type DragState =
   | {
       kind: 'element-resize';
       id: number;
+      edge: 'n' | 's' | 'e' | 'w' | 'se';
       pointerId: number;
       startClientX: number;
       startClientY: number;
+      origX: number;
+      origY: number;
       origW: number;
       origH: number;
     }
@@ -97,15 +115,31 @@ type DragState =
       startClientY: number;
       origPanX: number;
       origPanY: number;
+    }
+  | {
+      kind: 'marquee';
+      pointerId: number;
+      startX: number;
+      startY: number;
+      additive: boolean;
     };
 
 export function CanvasMap({
   zone,
   plants,
   editMode,
+  selectMode,
   selectedPlantId,
+  selectedPlantIds,
+  plantColors,
+  plantHeights,
+  plantGroupBadge,
+  onSetPlantColor,
   onSelectPlant,
+  onToggleSelectPlant,
+  onSetSelectedPlants,
   onMovePlant,
+  onDuplicatePlant,
   onAddElement,
   onUpdateElement,
   onDeleteElement,
@@ -114,6 +148,8 @@ export function CanvasMap({
   const [scale, setScale] = useState(1);
   const [pan, setPan] = useState({ x: 24, y: 24 });
   const [selectedElemId, setSelectedElemId] = useState<number | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ plant: Plant; x: number; y: number } | null>(null);
+  const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
 
   // Optimistic local positions while dragging for 60fps smoothness
   const [localPlants, setLocalPlants] = useState<Record<number, { x: number; y: number }>>({});
@@ -189,8 +225,26 @@ export function CanvasMap({
     }
 
     if (dragRef.current) return;
+    setContextMenu(null);
     setSelectedElemId(null);
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+
+    // Marquee multi-selection when selectMode is ON or Shift is held
+    if (!editMode && (selectMode || e.shiftKey)) {
+      const vp = viewportRef.current?.getBoundingClientRect();
+      const sx = e.clientX - (vp?.left ?? 0);
+      const sy = e.clientY - (vp?.top ?? 0);
+      setMarquee({ x1: sx, y1: sy, x2: sx, y2: sy });
+      dragRef.current = {
+        kind: 'marquee',
+        pointerId: e.pointerId,
+        startX: sx,
+        startY: sy,
+        additive: e.shiftKey,
+      };
+      return;
+    }
+
     dragRef.current = {
       kind: 'pan',
       pointerId: e.pointerId,
@@ -223,6 +277,14 @@ export function CanvasMap({
     const d = dragRef.current;
     if (!d || d.pointerId !== e.pointerId) return;
 
+    if (d.kind === 'marquee') {
+      const vp = viewportRef.current?.getBoundingClientRect();
+      const cx = e.clientX - (vp?.left ?? 0);
+      const cy = e.clientY - (vp?.top ?? 0);
+      setMarquee({ x1: d.startX, y1: d.startY, x2: cx, y2: cy });
+      return;
+    }
+
     const dx = e.clientX - d.startClientX;
     const dy = e.clientY - d.startClientY;
 
@@ -245,15 +307,32 @@ export function CanvasMap({
         }));
       }
     } else if (d.kind === 'element-resize') {
-      const nw = Math.max(24, d.origW + dx / scale);
-      const nh = Math.max(14, d.origH + dy / scale);
-      const el = zone.elements.find((x) => x.id === d.id);
-      if (el) {
-        setLocalElems((prev) => ({
-          ...prev,
-          [d.id]: { x: el.x, y: el.y, width: nw, height: nh },
-        }));
+      const sdx = dx / scale;
+      const sdy = dy / scale;
+      let nx = d.origX;
+      let ny = d.origY;
+      let nw = d.origW;
+      let nh = d.origH;
+      if (d.edge === 'e' || d.edge === 'se') {
+        nw = Math.max(24, d.origW + sdx);
       }
+      if (d.edge === 's' || d.edge === 'se') {
+        nh = Math.max(14, d.origH + sdy);
+      }
+      if (d.edge === 'w') {
+        const nextW = Math.max(24, d.origW - sdx);
+        nx = d.origX + (d.origW - nextW);
+        nw = nextW;
+      }
+      if (d.edge === 'n') {
+        const nextH = Math.max(14, d.origH - sdy);
+        ny = d.origY + (d.origH - nextH);
+        nh = nextH;
+      }
+      setLocalElems((prev) => ({
+        ...prev,
+        [d.id]: { x: nx, y: ny, width: nw, height: nh },
+      }));
     }
   };
 
@@ -267,7 +346,28 @@ export function CanvasMap({
     if (!d || d.pointerId !== e.pointerId) return;
     dragRef.current = null;
 
-    if (d.kind === 'plant') {
+    if (d.kind === 'marquee') {
+      const m = marquee;
+      setMarquee(null);
+      if (m) {
+        const minX = Math.min(m.x1, m.x2);
+        const maxX = Math.max(m.x1, m.x2);
+        const minY = Math.min(m.y1, m.y2);
+        const maxY = Math.max(m.y1, m.y2);
+        if (Math.hypot(maxX - minX, maxY - minY) > 6) {
+          const hitIds = plants
+            .filter((p) => {
+              const px = pan.x + p.x * scale;
+              const py = pan.y + p.y * scale;
+              return px >= minX && px <= maxX && py >= minY && py <= maxY;
+            })
+            .map((p) => p.id);
+          onSetSelectedPlants(hitIds, d.additive);
+        } else if (!d.additive) {
+          onSetSelectedPlants([], false);
+        }
+      }
+    } else if (d.kind === 'plant') {
       const pos = localPlants[d.id];
       if (!d.moved) {
         onSelectPlant(d.id);
@@ -292,7 +392,12 @@ export function CanvasMap({
     } else if (d.kind === 'element-resize') {
       const box = localElems[d.id];
       if (box) {
-        onUpdateElement(d.id, { width: Math.round(box.width), height: Math.round(box.height) });
+        onUpdateElement(d.id, {
+          x: Math.round(box.x),
+          y: Math.round(box.y),
+          width: Math.round(box.width),
+          height: Math.round(box.height),
+        });
       }
       setLocalElems((prev) => {
         const copy = { ...prev };
@@ -337,7 +442,11 @@ export function CanvasMap({
     };
   };
 
-  const startElementResize = (e: React.PointerEvent, el: ZoneElement) => {
+  const startElementResize = (
+    e: React.PointerEvent,
+    el: ZoneElement,
+    edge: 'n' | 's' | 'e' | 'w' | 'se',
+  ) => {
     if (!editMode) return;
     e.stopPropagation();
     setSelectedElemId(el.id);
@@ -345,9 +454,12 @@ export function CanvasMap({
     dragRef.current = {
       kind: 'element-resize',
       id: el.id,
+      edge,
       pointerId: e.pointerId,
       startClientX: e.clientX,
       startClientY: e.clientY,
+      origX: el.x,
+      origY: el.y,
       origW: el.width,
       origH: el.height,
     };
@@ -421,7 +533,7 @@ export function CanvasMap({
 
       <div
         ref={viewportRef}
-        className={`canvas-viewport ${editMode ? 'is-edit-mode' : ''}`}
+        className={`canvas-viewport ${editMode ? 'is-edit-mode' : ''} ${selectMode ? 'is-select-mode' : ''}`}
         onWheel={handleWheel}
         onPointerDown={handleViewportPointerDown}
         onPointerMove={handleViewportPointerMove}
@@ -459,11 +571,33 @@ export function CanvasMap({
                 {el.element_type === 'light' && <LampCeiling size={16} className="elem-icon" />}
                 {el.label && <span className="elem-label">{el.label}</span>}
                 {isSel && (
-                  <div
-                    className="resize-handle"
-                    onPointerDown={(e) => startElementResize(e, el)}
-                    title="Redimensionar"
-                  />
+                  <>
+                    <div
+                      className="resize-edge resize-edge-e"
+                      onPointerDown={(e) => startElementResize(e, el, 'e')}
+                      title="Redimensionar borde derecho"
+                    />
+                    <div
+                      className="resize-edge resize-edge-w"
+                      onPointerDown={(e) => startElementResize(e, el, 'w')}
+                      title="Redimensionar borde izquierdo"
+                    />
+                    <div
+                      className="resize-edge resize-edge-s"
+                      onPointerDown={(e) => startElementResize(e, el, 's')}
+                      title="Redimensionar borde inferior"
+                    />
+                    <div
+                      className="resize-edge resize-edge-n"
+                      onPointerDown={(e) => startElementResize(e, el, 'n')}
+                      title="Redimensionar borde superior"
+                    />
+                    <div
+                      className="resize-handle"
+                      onPointerDown={(e) => startElementResize(e, el, 'se')}
+                      title="Redimensionar"
+                    />
+                  </>
                 )}
               </div>
             );
@@ -473,38 +607,63 @@ export function CanvasMap({
           {plants.map((plant) => {
             const pos = localPlants[plant.id] ?? { x: plant.x, y: plant.y };
             const stage = STAGE_META[plant.stage] ?? STAGE_META.vegetacion;
+            const pinColor = plantColors[plant.id] ?? stage.color;
             const waterStatus = plant.watering_cooldown.status;
+            const feedStatus = plant.feeding_cooldown.status;
             const isSelected = selectedPlantId === plant.id;
-            const pinSize = plant.size || 62;
+            const isMultiSelected = selectedPlantIds.has(plant.id);
+            const plantHeight = plantHeights[plant.id];
+            const groupBadge = plantGroupBadge[plant.id];
+            const pinSize = plant.size || 64;
 
             return (
               <div
                 key={plant.id}
                 className={`plant-pin ${isSelected ? 'is-selected' : ''} ${
-                  editMode ? 'is-dimmed' : ''
-                }`}
+                  isMultiSelected ? 'is-multi-selected' : ''
+                } ${editMode ? 'is-dimmed' : ''}`}
                 style={{
                   left: pos.x,
                   top: pos.y,
-                  width: pinSize,
+                  width: Math.max(pinSize, 76),
                 }}
-                onPointerDown={(e) => startPlantDrag(e, plant)}
+                onPointerDown={(e) => {
+                  if (e.button === 2) {
+                    e.stopPropagation();
+                    return;
+                  }
+                  setContextMenu(null);
+                  if (!editMode && (selectMode || e.shiftKey)) {
+                    e.stopPropagation();
+                    onToggleSelectPlant(plant.id);
+                    return;
+                  }
+                  startPlantDrag(e, plant);
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const vp = viewportRef.current?.getBoundingClientRect();
+                  setContextMenu({
+                    plant,
+                    x: e.clientX - (vp?.left ?? 0),
+                    y: e.clientY - (vp?.top ?? 0),
+                  });
+                }}
               >
                 <div
-                  className="plant-pin-circle"
+                  className="plant-pin-shape"
                   style={{
                     width: pinSize,
                     height: pinSize,
-                    borderColor: stage.color,
-                    background: stage.bg,
+                    borderColor: pinColor,
+                    background: 'var(--surface)',
                   }}
                 >
                   {plant.photo_path ? (
                     <img src={plant.photo_path} alt={plant.name} className="plant-pin-photo" draggable={false} />
                   ) : (
-                    <span className="plant-pin-stage" style={{ color: stage.color }}>
-                      {stage.short}·S{plant.stage_week}
-                    </span>
+                    <PlantIcon stage={plant.stage} color={pinColor} size={Math.round(pinSize * 0.68)} />
                   )}
 
                   {/* Watering cooldown indicator dot */}
@@ -515,29 +674,148 @@ export function CanvasMap({
                     <Droplets size={10} />
                   </span>
 
+                  {/* Feeding cooldown alert */}
+                  {(feedStatus === 'overdue' || feedStatus === 'soon') && (
+                    <span
+                      className={`pin-alert pin-alert-feed feed-${feedStatus}`}
+                      title={`Fertilizar: ${feedStatus === 'overdue' ? 'atrasado' : 'próximo'}`}
+                    >
+                      <FlaskConical size={10} />
+                    </span>
+                  )}
+
                   {/* Pruning alert */}
                   {plant.needs_pruning && (
                     <span className="pin-alert pin-alert-prune" title="Necesita poda/cortes">
-                      <Scissors size={11} />
+                      <Scissors size={10} />
                     </span>
                   )}
 
                   {/* Active pest alert */}
                   {plant.active_pests_count > 0 && (
                     <span className="pin-alert pin-alert-pest" title="Plaga/hormigas activa">
-                      <Bug size={11} />
+                      <Bug size={10} />
+                    </span>
+                  )}
+
+                  {isMultiSelected && (
+                    <span className="pin-select-check" title="Seleccionada">
+                      <Check size={11} />
                     </span>
                   )}
                 </div>
 
-                <div className="plant-pin-caption">
-                  <span className="plant-pin-name">{plant.name}</span>
-                  {plant.strain && <span className="plant-pin-strain">{plant.strain}</span>}
+                <div className="plant-pin-caption" style={{ borderColor: plantColors[plant.id] ? `${pinColor}88` : undefined }}>
+                  <div className="plant-pin-meta">
+                    {groupBadge && (
+                      <span
+                        className="pin-group-dot"
+                        style={{ background: groupBadge.color }}
+                        title={`Grupo: ${groupBadge.name}`}
+                      />
+                    )}
+                    <span className="plant-pin-stage-tag" style={{ color: pinColor }}>
+                      {stage.short}·S{plant.stage_week}
+                    </span>
+                    <span className="plant-pin-name">{plant.name}</span>
+                  </div>
+                  {(plant.strain || plantHeight) && (
+                    <span className="plant-pin-strain">
+                      {plant.strain}
+                      {plant.strain && plantHeight ? ' · ' : ''}
+                      {plantHeight ? `${plantHeight}cm` : ''}
+                    </span>
+                  )}
                 </div>
               </div>
             );
           })}
         </div>
+
+        {/* Marquee selection box */}
+        {marquee && (
+          <div
+            className="selection-box"
+            style={{
+              left: Math.min(marquee.x1, marquee.x2),
+              top: Math.min(marquee.y1, marquee.y2),
+              width: Math.abs(marquee.x2 - marquee.x1),
+              height: Math.abs(marquee.y2 - marquee.y1),
+            }}
+          />
+        )}
+
+        {/* Context menu on right-click */}
+        {contextMenu && (
+          <div
+            className="context-menu"
+            style={{ left: contextMenu.x, top: contextMenu.y }}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <div className="context-menu-title">{contextMenu.plant.name}</div>
+            <button
+              type="button"
+              onClick={() => {
+                onDuplicatePlant(contextMenu.plant);
+                setContextMenu(null);
+              }}
+            >
+              <Copy size={14} /> Duplicar planta
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onSelectPlant(contextMenu.plant.id);
+                setContextMenu(null);
+              }}
+            >
+              Abrir ficha
+            </button>
+            <div className="context-colors">
+              <div className="context-colors-label">Color (genética)</div>
+              <div className="color-swatch-row">
+                {STRAIN_COLORS.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    className={`color-swatch ${plantColors[contextMenu.plant.id] === c.hex ? 'is-active' : ''}`}
+                    style={{ background: c.hex }}
+                    title={`Color ${c.label}`}
+                    onClick={() => {
+                      onSetPlantColor(contextMenu.plant, c.hex, false);
+                      setContextMenu(null);
+                    }}
+                  />
+                ))}
+              </div>
+              {contextMenu.plant.strain && (
+                <button
+                  type="button"
+                  className="context-strain-btn"
+                  onClick={() => {
+                    const color = plantColors[contextMenu.plant.id] ?? STRAIN_COLORS[0].hex;
+                    onSetPlantColor(contextMenu.plant, color, true);
+                    setContextMenu(null);
+                  }}
+                >
+                  Aplicar color a toda la cepa
+                </button>
+              )}
+              {plantColors[contextMenu.plant.id] && (
+                <button
+                  type="button"
+                  className="context-strain-btn"
+                  onClick={() => {
+                    onSetPlantColor(contextMenu.plant, null, false);
+                    setContextMenu(null);
+                  }}
+                >
+                  Restablecer color
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Floating zoom controls */}
         <div className="zoom-controls" onPointerDown={(e) => e.stopPropagation()}>

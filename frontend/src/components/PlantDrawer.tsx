@@ -13,11 +13,14 @@ import {
   X,
 } from 'lucide-react';
 import { api, formatHours, formatRelativeDate } from '../api';
+import { POPULAR_STRAINS } from '../data/strains';
 import type { PlantDetail, Zone } from '../types';
 
 interface PlantDrawerProps {
   plantId: number;
   zones: Zone[];
+  heightCm?: number;
+  onSetHeight: (heightCm: number | null) => void;
   onClose: () => void;
   onUpdated: () => void;
   onDeleted: () => void;
@@ -41,7 +44,15 @@ const PEST_TYPES = [
   { id: 'otra', label: 'Otra plaga' },
 ];
 
-export function PlantDrawer({ plantId, zones, onClose, onUpdated, onDeleted }: PlantDrawerProps) {
+export function PlantDrawer({
+  plantId,
+  zones,
+  heightCm,
+  onSetHeight,
+  onClose,
+  onUpdated,
+  onDeleted,
+}: PlantDrawerProps) {
   const [detail, setDetail] = useState<PlantDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<'resumen' | 'riego' | 'cuidados'>('resumen');
@@ -379,9 +390,28 @@ export function PlantDrawer({ plantId, zones, onClose, onUpdated, onDeleted }: P
                   Cepa / Genética
                   <input
                     className="input"
+                    list="edit-plant-strains"
                     value={editForm.strain}
-                    onChange={(e) => setEditForm({ ...editForm, strain: e.target.value })}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      const preset = POPULAR_STRAINS.find(
+                        (s) => s.name.toLowerCase() === val.toLowerCase(),
+                      );
+                      setEditForm({
+                        ...editForm,
+                        strain: val,
+                        ...(preset ? { breeder: preset.breeder, plant_type: preset.plant_type } : {}),
+                      });
+                    }}
+                    placeholder="Elegí o escribí una cepa"
                   />
+                  <datalist id="edit-plant-strains">
+                    {POPULAR_STRAINS.map((s) => (
+                      <option key={s.name} value={s.name}>
+                        {s.breeder} · {s.plant_type}
+                      </option>
+                    ))}
+                  </datalist>
                 </label>
                 <label>
                   Banco
@@ -511,6 +541,27 @@ export function PlantDrawer({ plantId, zones, onClose, onUpdated, onDeleted }: P
                     {detail.active_pests_count > 0
                       ? `⚠ ${detail.active_pests_count} plaga(s) activa(s)`
                       : 'Sin plagas activas'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="card">
+                <div className="card-header-row">
+                  <h3>Altura de planta (cm)</h3>
+                  <div className="height-inline-edit">
+                    <input
+                      type="number"
+                      min={1}
+                      max={500}
+                      className="input input-sm bulk-height-input"
+                      placeholder="cm"
+                      value={heightCm ?? ''}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        onSetHeight(val === '' ? null : Math.max(1, Math.round(Number(val))));
+                      }}
+                    />
+                    <span className="muted small">cm</span>
                   </div>
                 </div>
               </div>

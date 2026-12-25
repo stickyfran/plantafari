@@ -1,6 +1,6 @@
 export type PlantStage = 'vegetacion' | 'floracion' | 'secado' | 'curado' | 'cosechada';
 
-export type ElementType = 'wall' | 'light' | 'fan' | 'door' | 'table' | 'label';
+export type ElementType = 'wall' | 'light' | 'fan' | 'door' | 'table' | 'rect' | 'label';
 
 export interface PhotoperiodStatus {
   should_be_on: boolean;

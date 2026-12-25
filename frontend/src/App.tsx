@@ -1,26 +1,39 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bell,
+  BellRing,
+  BoxSelect,
+  Bug,
+  Check,
+  Droplets,
+  FlaskConical,
+  Moon,
   PencilRuler,
   Plus,
+  Scissors,
   Settings2,
   Sprout,
   Sun,
-  Moon,
-  Check,
+  X,
 } from 'lucide-react';
 import { api } from './api';
+import { buildUpcomingTasks } from './utils/tasks';
 import type { ElementType, Plant, Zone, ZoneElement } from './types';
 import { CanvasMap } from './components/CanvasMap';
 import { PlantDrawer } from './components/PlantDrawer';
 import { LightsPanel } from './components/LightsPanel';
 import { ZoneModal } from './components/ZoneModal';
 import { NewPlantModal } from './components/NewPlantModal';
+import { BulkBar, type PlantGroup } from './components/BulkBar';
 
 export function App() {
   const [zones, setZones] = useState<Zone[]>([]);
   const [activeZoneId, setActiveZoneId] = useState<number | null>(null);
   const [plants, setPlants] = useState<Plant[]>([]);
   const [editMode, setEditMode] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedPlantIds, setSelectedPlantIds] = useState<Set<number>>(new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [selectedPlantId, setSelectedPlantId] = useState<number | null>(null);
   const [showLights, setShowLights] = useState(false);
   const [showNewPlant, setShowNewPlant] = useState(false);
@@ -28,6 +41,77 @@ export function App() {
     open: false,
   });
   const [error, setError] = useState<string | null>(null);
+  const [plantColors, setPlantColors] = useState<Record<number, string>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('plantafari_plant_colors') || '{}');
+    } catch {
+      return {};
+    }
+  });
+  const [plantHeights, setPlantHeights] = useState<Record<number, number>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('plantafari_plant_heights') || '{}');
+    } catch {
+      return {};
+    }
+  });
+  const [plantGroups, setPlantGroups] = useState<PlantGroup[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('plantafari_plant_groups') || '[]');
+    } catch {
+      return [];
+    }
+  });
+  const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(() =>
+    typeof Notification === 'undefined' ? 'unsupported' : Notification.permission,
+  );
+  const notifiedTasksRef = useRef<Set<string>>(new Set());
+
+  const handleSetPlantColor = (plant: Plant, color: string | null, applyToStrain: boolean) => {
+    setPlantColors((prev) => {
+      const next = { ...prev };
+      const targets =
+        applyToStrain && plant.strain
+          ? plants.filter((p) => p.strain.toLowerCase() === plant.strain.toLowerCase())
+          : [plant];
+      for (const t of targets) {
+        if (color) next[t.id] = color;
+        else delete next[t.id];
+      }
+      localStorage.setItem('plantafari_plant_colors', JSON.stringify(next));
+      return next;
+    });
+  };
+
+  const sendPwaNotification = async (title: string, body: string) => {
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    try {
+      if ('serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.ready;
+        await reg.showNotification(title, {
+          body,
+          icon: '/icon.svg',
+          badge: '/icon.svg',
+        });
+      } else {
+        new Notification(title, { body, icon: '/icon.svg' });
+      }
+    } catch {
+      // Ignore notification errors in restricted contexts
+    }
+  };
+
+  const handleEnableNotifications = async () => {
+    if (typeof Notification === 'undefined') return;
+    const perm = await Notification.requestPermission();
+    setNotifPermission(perm);
+    if (perm === 'granted') {
+      await sendPwaNotification(
+        'Plantafari activo',
+        'Vas a recibir avisos de riego, fertilización, poda y plagas.',
+      );
+    }
+  };
 
   const loadZones = async () => {
     const list = await api.listZones();
@@ -55,7 +139,150 @@ export function App() {
     loadPlants(activeZoneId).catch((e) => setError((e as Error).message));
   }, [activeZoneId]);
 
+  const savePlantHeights = (next: Record<number, number>) => {
+    setPlantHeights(next);
+    localStorage.setItem('plantafari_plant_heights', JSON.stringify(next));
+  };
+
+  const savePlantGroups = (next: PlantGroup[]) => {
+    setPlantGroups(next);
+    localStorage.setItem('plantafari_plant_groups', JSON.stringify(next));
+  };
+
+  const handleToggleSelectPlant = (plantId: number) => {
+    setSelectedPlantIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(plantId)) next.delete(plantId);
+      else next.add(plantId);
+      return next;
+    });
+  };
+
+  const handleSetSelectedPlants = (ids: number[], additive: boolean) => {
+    setSelectedPlantIds((prev) => {
+      const next = additive ? new Set(prev) : new Set<number>();
+      for (const id of ids) next.add(id);
+      return next;
+    });
+  };
+
+  const handleBulkSetHeight = (heightCm: number) => {
+    const next = { ...plantHeights };
+    for (const id of selectedPlantIds) next[id] = heightCm;
+    savePlantHeights(next);
+  };
+
+  const handleBulkSetNeedsPruning = async (needsPruning: boolean) => {
+    if (selectedPlantIds.size === 0) return;
+    setBulkBusy(true);
+    try {
+      await Promise.all(
+        Array.from(selectedPlantIds).map((id) =>
+          api.setNeedsPruning(id, { needs_pruning: needsPruning }),
+        ),
+      );
+      await loadPlants(activeZoneId);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleBulkChangeStage = async (stage: string) => {
+    if (selectedPlantIds.size === 0) return;
+    setBulkBusy(true);
+    try {
+      await Promise.all(
+        Array.from(selectedPlantIds).map((id) => api.changeStage(id, { stage })),
+      );
+      await loadPlants(activeZoneId);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleBulkWater = async () => {
+    if (selectedPlantIds.size === 0) return;
+    setBulkBusy(true);
+    try {
+      await Promise.all(
+        Array.from(selectedPlantIds).map((id) => api.waterPlant(id, { amount_ml: 500 })),
+      );
+      await loadPlants(activeZoneId);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleAssignGroup = (groupId: string) => {
+    const sel = Array.from(selectedPlantIds);
+    const next = plantGroups.map((g) => {
+      if (g.id !== groupId) return g;
+      return { ...g, plantIds: Array.from(new Set([...g.plantIds, ...sel])) };
+    });
+    savePlantGroups(next);
+  };
+
+  const handleRemoveFromGroups = () => {
+    const next = plantGroups.map((g) => ({
+      ...g,
+      plantIds: g.plantIds.filter((id) => !selectedPlantIds.has(id)),
+    }));
+    savePlantGroups(next);
+  };
+
+  const handleCreateGroupWithSelection = (name: string, color: string) => {
+    const newGroup: PlantGroup = {
+      id: `grp-${Date.now()}`,
+      name,
+      color,
+      plantIds: Array.from(selectedPlantIds),
+    };
+    savePlantGroups([...plantGroups, newGroup]);
+  };
+
+  const handleDeleteGroup = (groupId: string) => {
+    savePlantGroups(plantGroups.filter((g) => g.id !== groupId));
+  };
+
+  const handleSelectGroup = (group: PlantGroup) => {
+    const visibleIds = new Set(plants.map((p) => p.id));
+    const ids = group.plantIds.filter((id) => visibleIds.has(id));
+    setSelectedPlantIds(new Set(ids));
+  };
+
+  const plantGroupBadge = useMemo(() => {
+    const map: Record<number, { name: string; color: string }> = {};
+    for (const g of plantGroups) {
+      for (const id of g.plantIds) {
+        if (!map[id]) map[id] = { name: g.name, color: g.color };
+      }
+    }
+    return map;
+  }, [plantGroups]);
+
   const activeZone = zones.find((z) => z.id === activeZoneId) ?? null;
+
+  const upcomingTasks = useMemo(
+    () => buildUpcomingTasks(plants, activeZone),
+    [plants, activeZone],
+  );
+
+  // Trigger PWA notifications for newly overdue tasks once permission is granted
+  useEffect(() => {
+    if (notifPermission !== 'granted') return;
+    for (const task of upcomingTasks) {
+      if (task.urgency === 'overdue' && !notifiedTasksRef.current.has(task.id)) {
+        notifiedTasksRef.current.add(task.id);
+        sendPwaNotification(`Plantafari: ${task.title}`, `${task.subtitle} · ${task.timeLabel}`);
+      }
+    }
+  }, [upcomingTasks, notifPermission]);
 
   const handleMovePlant = async (plantId: number, x: number, y: number) => {
     setPlants((prev) => prev.map((p) => (p.id === plantId ? { ...p, x, y } : p)));
@@ -64,6 +291,31 @@ export function App() {
     } catch (e) {
       setError((e as Error).message);
       await loadPlants(activeZoneId);
+    }
+  };
+
+  const handleDuplicatePlant = async (plant: Plant) => {
+    if (!activeZone) return;
+    try {
+      const baseName = plant.name.replace(/\s*\(copia(?:\s+\d+)?\)$/i, '');
+      const nextX = Math.min(activeZone.width - 28, Math.round(plant.x + 56));
+      const nextY = Math.min(activeZone.height - 28, Math.round(plant.y + 24));
+      await api.createPlant({
+        zone_id: plant.zone_id,
+        name: `${baseName} (copia)`,
+        strain: plant.strain,
+        breeder: plant.breeder,
+        plant_type: plant.plant_type,
+        stage: plant.stage,
+        x: nextX,
+        y: nextY,
+        watering_cooldown_hours: plant.watering_cooldown_hours,
+        feeding_cooldown_hours: plant.feeding_cooldown_hours,
+        notes: plant.notes,
+      });
+      await loadPlants(activeZoneId);
+    } catch (e) {
+      setError((e as Error).message);
     }
   };
 
@@ -150,8 +402,24 @@ export function App() {
 
           <button
             type="button"
+            className={`btn btn-sm ${selectMode ? 'btn-accent' : 'btn-ghost'}`}
+            onClick={() => {
+              setEditMode(false);
+              setSelectMode((v) => !v);
+            }}
+            title="Modo selección múltiple (mouse o dedo)"
+          >
+            <BoxSelect size={15} />
+            <span className="hide-sm">{selectMode ? 'Seleccionando' : 'Seleccionar'}</span>
+          </button>
+
+          <button
+            type="button"
             className={`btn btn-sm ${editMode ? 'btn-warning' : 'btn-ghost'}`}
-            onClick={() => setEditMode((v) => !v)}
+            onClick={() => {
+              setSelectMode(false);
+              setEditMode((v) => !v);
+            }}
           >
             {editMode ? <Check size={15} /> : <PencilRuler size={15} />}
             <span className="hide-sm">{editMode ? 'Listo' : 'Editar plano'}</span>
@@ -196,10 +464,78 @@ export function App() {
           {overdueCount > 0 && (
             <span className="pill pill-overdue">{overdueCount} para regar</span>
           )}
+          {plantGroups.length > 0 && (
+            <div className="subbar-groups">
+              {plantGroups.map((g) => {
+                const count = g.plantIds.filter((id) => plants.some((p) => p.id === id)).length;
+                return (
+                  <span key={g.id} className="group-chip">
+                    <button
+                      type="button"
+                      className="group-chip-main"
+                      onClick={() => handleSelectGroup(g)}
+                      title={`Seleccionar grupo ${g.name}`}
+                    >
+                      <i className="dot" style={{ background: g.color, marginRight: 2 }} />
+                      {g.name} ({count})
+                    </button>
+                    <button
+                      type="button"
+                      className="group-chip-del"
+                      onClick={() => handleDeleteGroup(g.id)}
+                      title={`Eliminar grupo ${g.name}`}
+                    >
+                      <X size={10} />
+                    </button>
+                  </span>
+                );
+              })}
+            </div>
+          )}
           <span className="subbar-right">
             Luz {activeZone.photoperiod.label}:{' '}
             <b>{activeZone.photoperiod.should_be_on ? 'Encendida' : 'Apagada'}</b>
           </span>
+        </div>
+      )}
+
+      {activeZone && (
+        <div className="tasks-bar">
+          <div className="tasks-bar-list">
+            <span className="tasks-bar-label">Siguientes</span>
+            {upcomingTasks.slice(0, 6).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                className={`task-chip task-${t.urgency}`}
+                onClick={() => {
+                  if (t.plantId !== null) setSelectedPlantId(t.plantId);
+                  else if (t.kind === 'light') setShowLights(true);
+                }}
+                title={`${t.title}: ${t.subtitle} (${t.timeLabel})`}
+              >
+                {t.kind === 'water' && <Droplets size={12} />}
+                {t.kind === 'feed' && <FlaskConical size={12} />}
+                {t.kind === 'prune' && <Scissors size={12} />}
+                {t.kind === 'pest' && <Bug size={12} />}
+                {t.kind === 'light' && (activeZone.photoperiod.should_be_on ? <Moon size={12} /> : <Sun size={12} />)}
+                <span className="task-chip-title">{t.title}</span>
+                <span className="task-chip-sub">{t.subtitle}</span>
+                <span className="task-chip-time">{t.timeLabel}</span>
+              </button>
+            ))}
+          </div>
+          {notifPermission !== 'unsupported' && (
+            <button
+              type="button"
+              className={`btn btn-xs ${notifPermission === 'granted' ? 'btn-ghost' : 'btn-primary'}`}
+              onClick={handleEnableNotifications}
+              title="Notificaciones PWA en el teléfono"
+            >
+              {notifPermission === 'granted' ? <BellRing size={13} /> : <Bell size={13} />}
+              <span className="hide-sm">{notifPermission === 'granted' ? 'Avisos ON' : 'Activar avisos'}</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -209,9 +545,18 @@ export function App() {
             zone={activeZone}
             plants={plants}
             editMode={editMode}
+            selectMode={selectMode}
             selectedPlantId={selectedPlantId}
+            selectedPlantIds={selectedPlantIds}
+            plantColors={plantColors}
+            plantHeights={plantHeights}
+            plantGroupBadge={plantGroupBadge}
+            onSetPlantColor={handleSetPlantColor}
             onSelectPlant={(id) => setSelectedPlantId(id)}
+            onToggleSelectPlant={handleToggleSelectPlant}
+            onSetSelectedPlants={handleSetSelectedPlants}
             onMovePlant={handleMovePlant}
+            onDuplicatePlant={handleDuplicatePlant}
             onAddElement={handleAddElement}
             onUpdateElement={handleUpdateElement}
             onDeleteElement={handleDeleteElement}
@@ -231,10 +576,31 @@ export function App() {
         )}
       </main>
 
+      <BulkBar
+        selectedCount={selectedPlantIds.size}
+        groups={plantGroups}
+        busy={bulkBusy}
+        onClear={() => setSelectedPlantIds(new Set())}
+        onSetHeight={handleBulkSetHeight}
+        onSetNeedsPruning={handleBulkSetNeedsPruning}
+        onChangeStage={handleBulkChangeStage}
+        onWaterAll={handleBulkWater}
+        onAssignGroup={handleAssignGroup}
+        onRemoveFromGroups={handleRemoveFromGroups}
+        onCreateGroupWithSelection={handleCreateGroupWithSelection}
+      />
+
       {selectedPlantId !== null && (
         <PlantDrawer
           plantId={selectedPlantId}
           zones={zones}
+          heightCm={plantHeights[selectedPlantId]}
+          onSetHeight={(h) => {
+            const next = { ...plantHeights };
+            if (h === null) delete next[selectedPlantId];
+            else next[selectedPlantId] = h;
+            savePlantHeights(next);
+          }}
           onClose={() => setSelectedPlantId(null)}
           onUpdated={() => loadPlants(activeZoneId)}
           onDeleted={() => {

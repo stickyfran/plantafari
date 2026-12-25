@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { X } from 'lucide-react';
+import { POPULAR_STRAINS } from '../data/strains';
 import type { Zone } from '../types';
 
 interface NewPlantModalProps {
@@ -70,10 +71,28 @@ export function NewPlantModal({ zone, onClose, onCreate }: NewPlantModalProps) {
               Cepa / Genética
               <input
                 className="input"
+                list="new-plant-strains"
                 value={strain}
-                onChange={(e) => setStrain(e.target.value)}
-                placeholder="Ej. Gorilla Glue 4"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setStrain(val);
+                  const preset = POPULAR_STRAINS.find(
+                    (s) => s.name.toLowerCase() === val.toLowerCase(),
+                  );
+                  if (preset) {
+                    setBreeder(preset.breeder);
+                    setPlantType(preset.plant_type);
+                  }
+                }}
+                placeholder="Elegí o escribí una cepa"
               />
+              <datalist id="new-plant-strains">
+                {POPULAR_STRAINS.map((s) => (
+                  <option key={s.name} value={s.name}>
+                    {s.breeder} · {s.plant_type}
+                  </option>
+                ))}
+              </datalist>
             </label>
             <label>
               Banco
@@ -85,6 +104,28 @@ export function NewPlantModal({ zone, onClose, onCreate }: NewPlantModalProps) {
               />
             </label>
           </div>
+          <label>
+            Selección rápida de genética
+            <select
+              className="input"
+              value=""
+              onChange={(e) => {
+                const preset = POPULAR_STRAINS.find((s) => s.name === e.target.value);
+                if (!preset) return;
+                setStrain(preset.name);
+                setBreeder(preset.breeder);
+                setPlantType(preset.plant_type);
+                if (!name.trim()) setName(preset.name.split(' ')[0] + ' #1');
+              }}
+            >
+              <option value="">— Elegir genética —</option>
+              {POPULAR_STRAINS.map((s) => (
+                <option key={s.name} value={s.name}>
+                  {s.name} ({s.breeder} · {s.plant_type})
+                </option>
+              ))}
+            </select>
+          </label>
           <div className="form-row-2">
             <label>
               Tipo
