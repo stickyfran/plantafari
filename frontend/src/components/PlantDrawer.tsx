@@ -24,6 +24,8 @@ import type { PestGuideEntry, PlantDetail, Product, Zone } from '../types';
 interface PlantDrawerProps {
   plantId: number;
   zones: Zone[];
+  heightCm?: number;
+  onSetHeight?: (h: number | null) => void;
   onClose: () => void;
   onUpdated: () => void;
   onDeleted: () => void;
@@ -55,7 +57,7 @@ const PEST_TYPES = [
   { id: 'bloqueo_ph', label: 'Bloqueo pH' },
 ];
 
-export function PlantDrawer({ plantId, zones, onClose, onUpdated, onDeleted }: PlantDrawerProps) {
+export function PlantDrawer({ plantId, zones, heightCm, onSetHeight, onClose, onUpdated, onDeleted }: PlantDrawerProps) {
   const [detail, setDetail] = useState<PlantDetail | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
   const [pestGuide, setPestGuide] = useState<PestGuideEntry[]>([]);
@@ -386,7 +388,7 @@ export function PlantDrawer({ plantId, zones, onClose, onUpdated, onDeleted }: P
                 {detail.name} {detail.is_mother && <span className="badge">Madre</span>}
               </h2>
               <p className="muted">
-                {detail.strain || 'Sin cepa'} · {detail.pot_liters}L ({detail.pot_type}) · {zoneName}
+                {detail.strain || 'Sin cepa'} · {detail.pot_liters}L ({detail.pot_type}){heightCm ? ` · ${heightCm} cm` : ''} · {zoneName}
               </p>
             </div>
           </div>
@@ -487,9 +489,24 @@ export function PlantDrawer({ plantId, zones, onClose, onUpdated, onDeleted }: P
                   <div className="kpi-sub">Último: {formatRelativeDate(detail.last_watering?.watered_at)}</div>
                 </div>
                 <div className="card kpi-card">
-                  <div className="kpi-label"><Package size={14} /> Maceta y Sustrato</div>
+                  <div className="kpi-label"><Package size={14} /> Maceta y Altura</div>
                   <div className="kpi-value">{detail.pot_liters}L {detail.pot_type}</div>
-                  <div className="kpi-sub capitalize">{detail.substrate.replace('_', ' ')}</div>
+                  <div className="kpi-sub">
+                    {detail.substrate.replace('_', ' ')}
+                    {onSetHeight && (
+                      <span style={{ marginLeft: 6 }}>
+                        · <input
+                          type="number"
+                          min={1}
+                          max={500}
+                          placeholder="cm"
+                          defaultValue={heightCm ?? ''}
+                          style={{ width: 48, background: 'transparent', border: '1px solid var(--border)', color: 'inherit', borderRadius: 4, padding: '1px 4px', fontSize: 11 }}
+                          onBlur={(e) => onSetHeight(e.target.value ? Number(e.target.value) : null)}
+                        /> cm
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
 

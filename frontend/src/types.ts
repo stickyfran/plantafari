@@ -9,7 +9,7 @@ export type PlantStage =
   | 'curado'
   | 'cosechada';
 
-export type ElementType = 'wall' | 'light' | 'fan' | 'door' | 'table' | 'label';
+export type ElementType = 'wall' | 'light' | 'fan' | 'door' | 'table' | 'rect' | 'label';
 export type MapOverlay = 'riego' | 'etapa' | 'salud' | 'maceta';
 
 export interface PhotoperiodStatus {

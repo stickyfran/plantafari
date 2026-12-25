@@ -7,7 +7,8 @@ backend/target/
 **/*.rs.bk
 
 # SQLite data & uploads
-data/
+/data/
+backend/data/
 *.db
 *.db-shm
 *.db-wal
