@@ -1,7 +1,9 @@
 mod db;
+mod knowledge;
 mod models;
 mod routes;
 mod tuya;
+mod weather;
 
 use std::collections::HashMap;
 use std::env;
@@ -18,6 +20,7 @@ use tracing::{info, warn};
 use crate::db::Database;
 use crate::routes::{api_router, AppState};
 use crate::tuya::TuyaClient;
+use crate::weather::WeatherService;
 
 #[tokio::main]
 async fn main() {
@@ -37,6 +40,7 @@ async fn main() {
 
     let db = Database::open(&db_path).expect("Failed to open SQLite database");
     let tuya = TuyaClient::new(db.clone());
+    let weather = WeatherService::new(db.clone());
 
     // Lightweight background scheduler for zones with auto_schedule_enabled = true
     let sched_db = db.clone();
@@ -78,6 +82,7 @@ async fn main() {
     let state = AppState {
         db,
         tuya,
+        weather,
         uploads_dir: uploads_dir.clone(),
     };
 

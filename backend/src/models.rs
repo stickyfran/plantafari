@@ -1,5 +1,7 @@
-use chrono::{DateTime, Local, NaiveTime, Utc};
+use chrono::{DateTime, Duration, Local, NaiveTime, Timelike, Utc};
 use serde::{Deserialize, Serialize};
+
+use crate::knowledge::{calc_dli, estimate_watering_ml, is_flowering_stage, substrate_ph_range};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Zone {
@@ -7,17 +9,28 @@ pub struct Zone {
     pub name: String,
     pub width: f64,
     pub height: f64,
+    pub is_outdoor: bool,
     pub light_hours_per_day: f64,
     pub light_on_time: String,
     pub light_off_time: String,
     pub tuya_on_scene_id: Option<String>,
     pub tuya_off_scene_id: Option<String>,
     pub tuya_device_id: Option<String>,
+    pub tuya_sensor_device_id: Option<String>,
     pub auto_schedule_enabled: bool,
+    pub ppfd: Option<f64>,
+    pub light_height_cm: Option<f64>,
+    pub dimmer_pct: Option<f64>,
+    pub light_watts: f64,
+    pub kwh_price: f64,
     pub created_at: String,
     #[serde(default)]
     pub elements: Vec<ZoneElement>,
     pub photoperiod: PhotoperiodStatus,
+    pub dli: Option<f64>,
+    pub monthly_kwh: f64,
+    pub monthly_cost: f64,
+    pub latest_climate: Option<ClimateLog>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,13 +60,20 @@ pub struct CreateZoneRequest {
     pub name: String,
     pub width: Option<f64>,
     pub height: Option<f64>,
+    pub is_outdoor: Option<bool>,
     pub light_hours_per_day: Option<f64>,
     pub light_on_time: Option<String>,
     pub light_off_time: Option<String>,
     pub tuya_on_scene_id: Option<String>,
     pub tuya_off_scene_id: Option<String>,
     pub tuya_device_id: Option<String>,
+    pub tuya_sensor_device_id: Option<String>,
     pub auto_schedule_enabled: Option<bool>,
+    pub ppfd: Option<f64>,
+    pub light_height_cm: Option<f64>,
+    pub dimmer_pct: Option<f64>,
+    pub light_watts: Option<f64>,
+    pub kwh_price: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,13 +81,20 @@ pub struct UpdateZoneRequest {
     pub name: Option<String>,
     pub width: Option<f64>,
     pub height: Option<f64>,
+    pub is_outdoor: Option<bool>,
     pub light_hours_per_day: Option<f64>,
     pub light_on_time: Option<String>,
     pub light_off_time: Option<String>,
     pub tuya_on_scene_id: Option<String>,
     pub tuya_off_scene_id: Option<String>,
     pub tuya_device_id: Option<String>,
+    pub tuya_sensor_device_id: Option<String>,
     pub auto_schedule_enabled: Option<bool>,
+    pub ppfd: Option<f64>,
+    pub light_height_cm: Option<f64>,
+    pub dimmer_pct: Option<f64>,
+    pub light_watts: Option<f64>,
+    pub kwh_price: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,8 +122,26 @@ pub struct UpdateZoneElementRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClimateLog {
+    pub id: i64,
+    pub zone_id: i64,
+    pub recorded_at: String,
+    pub temp_c: f64,
+    pub rh_pct: f64,
+    pub vpd_kpa: f64,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateClimateLogRequest {
+    pub temp_c: f64,
+    pub rh_pct: f64,
+    pub leaf_offset_c: Option<f64>,
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CooldownInfo {
-    /// "ok", "soon", "overdue", "never"
     pub status: String,
     pub cooldown_hours: f64,
     pub last_at: Option<String>,
@@ -119,6 +164,18 @@ pub struct Plant {
     pub stage_started_at: String,
     pub stage_days: i64,
     pub stage_week: i64,
+    pub estimated_flower_weeks: i64,
+    pub flower_progress_pct: Option<f64>,
+    pub estimated_harvest_date: Option<String>,
+    pub pot_liters: f64,
+    pub pot_type: String,
+    pub substrate: String,
+    pub suggested_water_ml: i64,
+    pub optimal_ph: (f64, f64),
+    pub is_mother: bool,
+    pub mother_plant_id: Option<i64>,
+    pub archived: bool,
+    pub cycle_name: String,
     pub watering_cooldown_hours: f64,
     pub feeding_cooldown_hours: f64,
     pub needs_pruning: bool,
@@ -143,6 +200,12 @@ pub struct PlantDetail {
     pub feeding_logs: Vec<FeedingLog>,
     pub pruning_logs: Vec<PruningLog>,
     pub pest_logs: Vec<PestLog>,
+    pub ipm_logs: Vec<IpmLog>,
+    pub transplant_logs: Vec<TransplantLog>,
+    pub harvest_logs: Vec<HarvestLog>,
+    pub curing_jars: Vec<CuringJar>,
+    pub photos: Vec<PlantPhoto>,
+    pub clones: Vec<Plant>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -157,6 +220,12 @@ pub struct CreatePlantRequest {
     pub size: Option<f64>,
     pub stage: Option<String>,
     pub stage_started_at: Option<String>,
+    pub estimated_flower_weeks: Option<i64>,
+    pub pot_liters: Option<f64>,
+    pub pot_type: Option<String>,
+    pub substrate: Option<String>,
+    pub is_mother: Option<bool>,
+    pub mother_plant_id: Option<i64>,
     pub watering_cooldown_hours: Option<f64>,
     pub feeding_cooldown_hours: Option<f64>,
     pub needs_pruning: Option<bool>,
@@ -174,6 +243,14 @@ pub struct UpdatePlantRequest {
     pub x: Option<f64>,
     pub y: Option<f64>,
     pub size: Option<f64>,
+    pub estimated_flower_weeks: Option<i64>,
+    pub pot_liters: Option<f64>,
+    pub pot_type: Option<String>,
+    pub substrate: Option<String>,
+    pub is_mother: Option<bool>,
+    pub mother_plant_id: Option<i64>,
+    pub archived: Option<bool>,
+    pub cycle_name: Option<String>,
     pub watering_cooldown_hours: Option<f64>,
     pub feeding_cooldown_hours: Option<f64>,
     pub needs_pruning: Option<bool>,
@@ -212,6 +289,8 @@ pub struct WateringLog {
     pub amount_ml: Option<f64>,
     pub ph: Option<f64>,
     pub ec: Option<f64>,
+    pub runoff_ph: Option<f64>,
+    pub runoff_ec: Option<f64>,
     pub notes: String,
 }
 
@@ -221,6 +300,8 @@ pub struct CreateWateringRequest {
     pub amount_ml: Option<f64>,
     pub ph: Option<f64>,
     pub ec: Option<f64>,
+    pub runoff_ph: Option<f64>,
+    pub runoff_ec: Option<f64>,
     pub notes: Option<String>,
 }
 
@@ -240,6 +321,8 @@ pub struct CreateFeedingRequest {
     pub product_name: String,
     pub dose: Option<String>,
     pub notes: Option<String>,
+    pub product_id: Option<i64>,
+    pub used_ml: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -297,6 +380,169 @@ pub struct UpdatePestRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IpmLog {
+    pub id: i64,
+    pub plant_id: i64,
+    pub applied_at: String,
+    pub product_name: String,
+    pub method: String,
+    pub next_due_at: Option<String>,
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateIpmRequest {
+    pub product_name: String,
+    pub method: Option<String>,
+    pub repeat_every_days: Option<i64>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransplantLog {
+    pub id: i64,
+    pub plant_id: i64,
+    pub transplanted_at: String,
+    pub from_pot_liters: f64,
+    pub to_pot_liters: f64,
+    pub pot_type: String,
+    pub substrate: String,
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateTransplantRequest {
+    pub to_pot_liters: f64,
+    pub pot_type: Option<String>,
+    pub substrate: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HarvestLog {
+    pub id: i64,
+    pub plant_id: i64,
+    pub harvested_at: String,
+    pub wet_weight_g: Option<f64>,
+    pub dry_weight_g: Option<f64>,
+    pub trim_weight_g: Option<f64>,
+    pub trichomes_clear_pct: Option<f64>,
+    pub trichomes_cloudy_pct: Option<f64>,
+    pub trichomes_amber_pct: Option<f64>,
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateHarvestRequest {
+    pub wet_weight_g: Option<f64>,
+    pub dry_weight_g: Option<f64>,
+    pub trim_weight_g: Option<f64>,
+    pub trichomes_clear_pct: Option<f64>,
+    pub trichomes_cloudy_pct: Option<f64>,
+    pub trichomes_amber_pct: Option<f64>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CuringJar {
+    pub id: i64,
+    pub plant_id: i64,
+    pub label: String,
+    pub started_at: String,
+    pub weight_g: Option<f64>,
+    pub internal_rh: Option<f64>,
+    pub last_burped_at: Option<String>,
+    pub burp_interval_hours: f64,
+    pub needs_burp: bool,
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateCuringJarRequest {
+    pub label: String,
+    pub weight_g: Option<f64>,
+    pub internal_rh: Option<f64>,
+    pub burp_interval_hours: Option<f64>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BurpJarRequest {
+    pub internal_rh: Option<f64>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlantPhoto {
+    pub id: i64,
+    pub plant_id: i64,
+    pub taken_at: String,
+    pub stage: String,
+    pub stage_week: i64,
+    pub photo_path: String,
+    pub caption: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Product {
+    pub id: i64,
+    pub brand: String,
+    pub name: String,
+    pub category: String,
+    pub origin: String,
+    pub method: String,
+    pub allowed_in_flower: bool,
+    pub dose_vege_ml_l: f64,
+    pub dose_flora_ml_l: f64,
+    pub stock_ml: f64,
+    pub low_stock_ml: f64,
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateProductRequest {
+    pub brand: String,
+    pub name: String,
+    pub category: String,
+    pub origin: Option<String>,
+    pub method: Option<String>,
+    pub allowed_in_flower: Option<bool>,
+    pub dose_vege_ml_l: Option<f64>,
+    pub dose_flora_ml_l: Option<f64>,
+    pub stock_ml: Option<f64>,
+    pub low_stock_ml: Option<f64>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BulkActionRequest {
+    pub plant_ids: Vec<i64>,
+    pub action: String, // "water" | "feed" | "stage" | "needs_pruning" | "ipm" | "archive"
+    pub amount_ml: Option<f64>,
+    pub ph: Option<f64>,
+    pub ec: Option<f64>,
+    pub product_name: Option<String>,
+    pub dose: Option<String>,
+    pub stage: Option<String>,
+    pub needs_pruning: Option<bool>,
+    pub method: Option<String>,
+    pub repeat_every_days: Option<i64>,
+    pub cycle_name: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TodayTask {
+    pub kind: String, // "water" | "feed" | "prune" | "pest" | "ipm" | "burp" | "milestone" | "stock"
+    pub priority: String, // "high" | "medium" | "low"
+    pub plant_id: Option<i64>,
+    pub plant_name: Option<String>,
+    pub zone_name: Option<String>,
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TuyaConfigRecord {
     pub id: i64,
     pub client_id: String,
@@ -331,7 +577,7 @@ pub struct UpdateTuyaConfigRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ZoneLightsRequest {
-    pub action: String, // "on" | "off"
+    pub action: String,
 }
 
 pub fn compute_stage_age(stage_started_at: &str) -> (i64, i64) {
@@ -342,6 +588,43 @@ pub fn compute_stage_age(stage_started_at: &str) -> (i64, i64) {
     let days = (now - parsed).num_days().max(0);
     let week = (days / 7) + 1;
     (days, week)
+}
+
+pub fn compute_flower_progress(
+    stage: &str,
+    stage_started_at: &str,
+    estimated_flower_weeks: i64,
+) -> (Option<f64>, Option<String>) {
+    if !is_flowering_stage(stage) || estimated_flower_weeks <= 0 {
+        return (None, None);
+    }
+    let now = Utc::now();
+    let parsed = DateTime::parse_from_rfc3339(stage_started_at)
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or(now);
+    let total_days = (estimated_flower_weeks * 7) as f64;
+    let elapsed_days = (now - parsed).num_days().max(0) as f64;
+    let pct = ((elapsed_days / total_days) * 100.0).clamp(0.0, 100.0);
+    let harvest_dt = parsed + Duration::days(estimated_flower_weeks * 7);
+    (Some((pct * 10.0).round() / 10.0), Some(harvest_dt.format("%Y-%m-%d").to_string()))
+}
+
+pub fn compute_zone_energy(light_watts: f64, light_hours_per_day: f64, kwh_price: f64) -> (f64, f64) {
+    let monthly_kwh = (light_watts.max(0.0) / 1000.0) * light_hours_per_day.max(0.0) * 30.0;
+    let monthly_cost = monthly_kwh * kwh_price.max(0.0);
+    ((monthly_kwh * 10.0).round() / 10.0, monthly_cost.round())
+}
+
+pub fn compute_zone_dli(ppfd: Option<f64>, light_hours_per_day: f64) -> Option<f64> {
+    ppfd.map(|p| calc_dli(p, light_hours_per_day))
+}
+
+pub fn compute_plant_helpers(p: &mut Plant) {
+    p.suggested_water_ml = estimate_watering_ml(p.pot_liters, &p.pot_type, &p.stage);
+    p.optimal_ph = substrate_ph_range(&p.substrate);
+    let (pct, date) = compute_flower_progress(&p.stage, &p.stage_started_at, p.estimated_flower_weeks);
+    p.flower_progress_pct = pct;
+    p.estimated_harvest_date = date;
 }
 
 pub fn compute_cooldown(last_at: Option<&str>, cooldown_hours: f64) -> CooldownInfo {
@@ -364,7 +647,6 @@ pub fn compute_cooldown(last_at: Option<&str>, cooldown_hours: f64) -> CooldownI
     let hours_since = (mins / 60.0).max(0.0);
     let hours_remaining = cooldown - hours_since;
 
-    // Yellow when <= 20% of cooldown left (or <= 6 hours, whichever is larger, capped at 50% of cooldown)
     let soon_threshold = (cooldown * 0.2).max(4.0).min(cooldown * 0.5);
     let status = if hours_remaining <= 0.0 {
         "overdue"
@@ -418,7 +700,6 @@ pub fn compute_photoperiod(
     let should_be_on = if on_mins < off_mins {
         now_mins >= on_mins && now_mins < off_mins
     } else {
-        // Wraps across midnight, e.g. 18:00 -> 12:00
         now_mins >= on_mins || now_mins < off_mins
     };
 
@@ -443,5 +724,3 @@ pub fn compute_photoperiod(
         label: format!("{}/{}", on_h, off_h),
     }
 }
-
-use chrono::Timelike;

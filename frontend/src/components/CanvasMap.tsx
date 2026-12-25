@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Bug,
+  Check,
   Droplets,
   Fan,
   LampCeiling,
@@ -15,13 +16,18 @@ import {
   DoorOpen,
   LayoutGrid,
 } from 'lucide-react';
-import type { ElementType, Plant, Zone, ZoneElement } from '../types';
+import type { ElementType, MapOverlay, Plant, Zone, ZoneElement } from '../types';
 
 interface CanvasMapProps {
   zone: Zone;
   plants: Plant[];
   editMode: boolean;
+  bulkMode: boolean;
+  bulkSelectedIds: number[];
+  overlay: MapOverlay;
   selectedPlantId: number | null;
+  onChangeOverlay: (overlay: MapOverlay) => void;
+  onToggleBulkSelect: (plantId: number) => void;
   onSelectPlant: (plantId: number) => void;
   onMovePlant: (plantId: number, x: number, y: number) => void;
   onAddElement: (el: {
@@ -37,8 +43,12 @@ interface CanvasMapProps {
 }
 
 const STAGE_META: Record<string, { short: string; color: string; bg: string; label: string }> = {
+  germinacion: { short: 'G', color: '#86efac', bg: 'rgba(134, 239, 172, 0.2)', label: 'Germ' },
+  esqueje: { short: 'E', color: '#2dd4bf', bg: 'rgba(45, 212, 191, 0.2)', label: 'Esqueje' },
   vegetacion: { short: 'V', color: '#34d399', bg: 'rgba(16, 185, 129, 0.22)', label: 'Vege' },
+  pre_flora: { short: 'PF', color: '#e879f9', bg: 'rgba(232, 121, 249, 0.22)', label: 'Pre-flora' },
   floracion: { short: 'F', color: '#c084fc', bg: 'rgba(168, 85, 247, 0.25)', label: 'Flora' },
+  lavado: { short: 'L', color: '#60a5fa', bg: 'rgba(96, 165, 250, 0.24)', label: 'Lavado' },
   secado: { short: 'S', color: '#fbbf24', bg: 'rgba(245, 158, 11, 0.24)', label: 'Secado' },
   curado: { short: 'C', color: '#38bdf8', bg: 'rgba(56, 189, 248, 0.24)', label: 'Curado' },
   cosechada: { short: '✓', color: '#94a3b8', bg: 'rgba(148, 163, 184, 0.22)', label: 'Cosechada' },
@@ -103,7 +113,12 @@ export function CanvasMap({
   zone,
   plants,
   editMode,
+  bulkMode,
+  bulkSelectedIds,
+  overlay,
   selectedPlantId,
+  onChangeOverlay,
+  onToggleBulkSelect,
   onSelectPlant,
   onMovePlant,
   onAddElement,
@@ -115,7 +130,6 @@ export function CanvasMap({
   const [pan, setPan] = useState({ x: 24, y: 24 });
   const [selectedElemId, setSelectedElemId] = useState<number | null>(null);
 
-  // Optimistic local positions while dragging for 60fps smoothness
   const [localPlants, setLocalPlants] = useState<Record<number, { x: number; y: number }>>({});
   const [localElems, setLocalElems] = useState<
     Record<number, { x: number; y: number; width: number; height: number }>
@@ -123,11 +137,8 @@ export function CanvasMap({
 
   const dragRef = useRef<DragState | null>(null);
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
-  const pinchStartRef = useRef<{ dist: number; scale: number; midX: number; midY: number; panX: number; panY: number } | null>(
-    null,
-  );
+  const pinchStartRef = useRef<{ dist: number; scale: number; midX: number; midY: number; panX: number; panY: number } | null>(null);
 
-  // Fit zone to viewport on zone change
   const fitToView = () => {
     const vp = viewportRef.current;
     if (!vp) return;
@@ -151,9 +162,7 @@ export function CanvasMap({
   }, [zone.id, zone.width, zone.height]);
 
   useEffect(() => {
-    if (!editMode) {
-      setSelectedElemId(null);
-    }
+    if (!editMode) setSelectedElemId(null);
   }, [editMode]);
 
   const handleWheel = (e: React.WheelEvent) => {
@@ -176,7 +185,6 @@ export function CanvasMap({
   const handleViewportPointerDown = (e: React.PointerEvent) => {
     activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-    // Two-finger pinch zoom
     if (activePointersRef.current.size === 2) {
       dragRef.current = null;
       const pts = Array.from(activePointersRef.current.values());
@@ -239,29 +247,21 @@ export function CanvasMap({
       const ny = Math.max(0, Math.min(zone.height - 16, d.origY + dy / scale));
       const el = zone.elements.find((x) => x.id === d.id);
       if (el) {
-        setLocalElems((prev) => ({
-          ...prev,
-          [d.id]: { x: nx, y: ny, width: el.width, height: el.height },
-        }));
+        setLocalElems((prev) => ({ ...prev, [d.id]: { x: nx, y: ny, width: el.width, height: el.height } }));
       }
     } else if (d.kind === 'element-resize') {
       const nw = Math.max(24, d.origW + dx / scale);
       const nh = Math.max(14, d.origH + dy / scale);
       const el = zone.elements.find((x) => x.id === d.id);
       if (el) {
-        setLocalElems((prev) => ({
-          ...prev,
-          [d.id]: { x: el.x, y: el.y, width: nw, height: nh },
-        }));
+        setLocalElems((prev) => ({ ...prev, [d.id]: { x: el.x, y: el.y, width: nw, height: nh } }));
       }
     }
   };
 
   const handleViewportPointerUp = (e: React.PointerEvent) => {
     activePointersRef.current.delete(e.pointerId);
-    if (activePointersRef.current.size < 2) {
-      pinchStartRef.current = null;
-    }
+    if (activePointersRef.current.size < 2) pinchStartRef.current = null;
 
     const d = dragRef.current;
     if (!d || d.pointerId !== e.pointerId) return;
@@ -270,8 +270,9 @@ export function CanvasMap({
     if (d.kind === 'plant') {
       const pos = localPlants[d.id];
       if (!d.moved) {
-        onSelectPlant(d.id);
-      } else if (pos) {
+        if (bulkMode) onToggleBulkSelect(d.id);
+        else onSelectPlant(d.id);
+      } else if (pos && !bulkMode) {
         onMovePlant(d.id, Math.round(pos.x), Math.round(pos.y));
       }
       setLocalPlants((prev) => {
@@ -281,9 +282,7 @@ export function CanvasMap({
       });
     } else if (d.kind === 'element-move') {
       const box = localElems[d.id];
-      if (d.moved && box) {
-        onUpdateElement(d.id, { x: Math.round(box.x), y: Math.round(box.y) });
-      }
+      if (d.moved && box) onUpdateElement(d.id, { x: Math.round(box.x), y: Math.round(box.y) });
       setLocalElems((prev) => {
         const copy = { ...prev };
         delete copy[d.id];
@@ -291,9 +290,7 @@ export function CanvasMap({
       });
     } else if (d.kind === 'element-resize') {
       const box = localElems[d.id];
-      if (box) {
-        onUpdateElement(d.id, { width: Math.round(box.width), height: Math.round(box.height) });
-      }
+      if (box) onUpdateElement(d.id, { width: Math.round(box.width), height: Math.round(box.height) });
       setLocalElems((prev) => {
         const copy = { ...prev };
         delete copy[d.id];
@@ -305,6 +302,10 @@ export function CanvasMap({
   const startPlantDrag = (e: React.PointerEvent, plant: Plant) => {
     if (editMode) return;
     e.stopPropagation();
+    if (bulkMode) {
+      onToggleBulkSelect(plant.id);
+      return;
+    }
     activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (activePointersRef.current.size >= 2) return;
     viewportRef.current?.setPointerCapture(e.pointerId);
@@ -354,6 +355,30 @@ export function CanvasMap({
   };
 
   const selectedElem = zone.elements.find((e) => e.id === selectedElemId) ?? null;
+
+  const pinVisual = (plant: Plant) => {
+    const stage = STAGE_META[plant.stage] ?? STAGE_META.vegetacion;
+    const waterColor =
+      plant.watering_cooldown.status === 'overdue'
+        ? '#ef4444'
+        : plant.watering_cooldown.status === 'soon'
+          ? '#eab308'
+          : plant.watering_cooldown.status === 'ok'
+            ? '#22c55e'
+            : '#64748b';
+    const healthColor =
+      plant.active_pests_count > 0 ? '#ef4444' : plant.needs_pruning ? '#f59e0b' : '#22c55e';
+
+    const borderColor =
+      overlay === 'riego' ? waterColor : overlay === 'salud' ? healthColor : stage.color;
+
+    const pinSize =
+      overlay === 'maceta'
+        ? Math.max(46, Math.min(110, 38 + Math.sqrt(Math.max(1, plant.pot_liters)) * 12))
+        : plant.size || 62;
+
+    return { stage, borderColor, pinSize };
+  };
 
   return (
     <div className="canvas-wrapper">
@@ -428,6 +453,27 @@ export function CanvasMap({
         onPointerUp={handleViewportPointerUp}
         onPointerCancel={handleViewportPointerUp}
       >
+        {/* Overlay mode pills */}
+        <div className="overlay-switcher" onPointerDown={(e) => e.stopPropagation()}>
+          {(
+            [
+              ['etapa', 'Etapas'],
+              ['riego', 'Riego'],
+              ['salud', 'Salud'],
+              ['maceta', 'Macetas'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className={`overlay-pill ${overlay === id ? 'is-active' : ''}`}
+              onClick={() => onChangeOverlay(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
         <div
           className="canvas-stage"
           style={{
@@ -436,7 +482,6 @@ export function CanvasMap({
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${scale})`,
           }}
         >
-          {/* Zone architectural elements */}
           {zone.elements.map((el) => {
             const box = localElems[el.id] ?? el;
             const isSel = editMode && selectedElemId === el.id;
@@ -469,25 +514,20 @@ export function CanvasMap({
             );
           })}
 
-          {/* Plant pins */}
           {plants.map((plant) => {
             const pos = localPlants[plant.id] ?? { x: plant.x, y: plant.y };
-            const stage = STAGE_META[plant.stage] ?? STAGE_META.vegetacion;
+            const { stage, borderColor, pinSize } = pinVisual(plant);
             const waterStatus = plant.watering_cooldown.status;
             const isSelected = selectedPlantId === plant.id;
-            const pinSize = plant.size || 62;
+            const isBulkSelected = bulkSelectedIds.includes(plant.id);
 
             return (
               <div
                 key={plant.id}
-                className={`plant-pin ${isSelected ? 'is-selected' : ''} ${
+                className={`plant-pin ${isSelected || isBulkSelected ? 'is-selected' : ''} ${
                   editMode ? 'is-dimmed' : ''
                 }`}
-                style={{
-                  left: pos.x,
-                  top: pos.y,
-                  width: pinSize,
-                }}
+                style={{ left: pos.x, top: pos.y, width: pinSize }}
                 onPointerDown={(e) => startPlantDrag(e, plant)}
               >
                 <div
@@ -495,34 +535,36 @@ export function CanvasMap({
                   style={{
                     width: pinSize,
                     height: pinSize,
-                    borderColor: stage.color,
+                    borderColor: isBulkSelected ? '#34d399' : borderColor,
                     background: stage.bg,
                   }}
                 >
                   {plant.photo_path ? (
                     <img src={plant.photo_path} alt={plant.name} className="plant-pin-photo" draggable={false} />
                   ) : (
-                    <span className="plant-pin-stage" style={{ color: stage.color }}>
-                      {stage.short}·S{plant.stage_week}
+                    <span className="plant-pin-stage" style={{ color: borderColor }}>
+                      {overlay === 'maceta' ? `${plant.pot_liters}L` : `${stage.short}·S${plant.stage_week}`}
                     </span>
                   )}
 
-                  {/* Watering cooldown indicator dot */}
-                  <span
-                    className={`water-dot water-${waterStatus}`}
-                    title={`Riego: ${waterStatus}`}
-                  >
-                    <Droplets size={10} />
-                  </span>
+                  {bulkMode && (
+                    <span className={`bulk-check ${isBulkSelected ? 'checked' : ''}`}>
+                      {isBulkSelected && <Check size={12} />}
+                    </span>
+                  )}
 
-                  {/* Pruning alert */}
+                  {!bulkMode && (
+                    <span className={`water-dot water-${waterStatus}`} title={`Riego: ${waterStatus}`}>
+                      <Droplets size={10} />
+                    </span>
+                  )}
+
                   {plant.needs_pruning && (
                     <span className="pin-alert pin-alert-prune" title="Necesita poda/cortes">
                       <Scissors size={11} />
                     </span>
                   )}
 
-                  {/* Active pest alert */}
                   {plant.active_pests_count > 0 && (
                     <span className="pin-alert pin-alert-pest" title="Plaga/hormigas activa">
                       <Bug size={11} />
@@ -539,22 +581,11 @@ export function CanvasMap({
           })}
         </div>
 
-        {/* Floating zoom controls */}
         <div className="zoom-controls" onPointerDown={(e) => e.stopPropagation()}>
-          <button
-            type="button"
-            className="btn-icon"
-            onClick={() => setScale((s) => Math.min(2.6, s * 1.2))}
-            title="Acercar"
-          >
+          <button type="button" className="btn-icon" onClick={() => setScale((s) => Math.min(2.6, s * 1.2))} title="Acercar">
             <Plus size={16} />
           </button>
-          <button
-            type="button"
-            className="btn-icon"
-            onClick={() => setScale((s) => Math.max(0.3, s * 0.82))}
-            title="Alejar"
-          >
+          <button type="button" className="btn-icon" onClick={() => setScale((s) => Math.max(0.3, s * 0.82))} title="Alejar">
             <Minus size={16} />
           </button>
           <button type="button" className="btn-icon" onClick={fitToView} title="Centrar plano">
@@ -562,13 +593,16 @@ export function CanvasMap({
           </button>
         </div>
 
-        {/* Legend bar */}
         <div className="map-legend" onPointerDown={(e) => e.stopPropagation()}>
           <span><i className="dot dot-ok" /> Riego OK</span>
           <span><i className="dot dot-soon" /> Próximo</span>
           <span><i className="dot dot-overdue" /> Toca regar</span>
           <span className="legend-hint">
-            {editMode ? 'Modo edición: arrastrá elementos y redimensioná' : 'Arrastrá pines o tocá para abrir ficha'}
+            {bulkMode
+              ? 'Modo lote: tocá las plantas que quieras seleccionar'
+              : editMode
+                ? 'Modo edición: arrastrá elementos y redimensioná'
+                : 'Arrastrá pines o tocá para abrir ficha'}
           </span>
         </div>
       </div>

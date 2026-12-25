@@ -777,3 +777,185 @@ html, body, #root {
 @media (max-width: 440px) {
   .hide-xs { display: none; }
 }
+
+/* V2 Additions: Overlays, Bulk, Weather, Calculator, Time-Lapse, QR Print */
+.count-pill {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+}
+.count-warn { background: #f59e0b; color: #1f1400; }
+
+.global-warn {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  background: rgba(245, 158, 11, 0.2);
+  color: #fde68a;
+  font-size: 12px;
+}
+
+.bulk-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 14px;
+  background: rgba(168, 85, 247, 0.16);
+  border-bottom: 1px solid rgba(168, 85, 247, 0.45);
+  font-size: 13px;
+}
+
+.overlay-switcher {
+  position: absolute;
+  top: 12px;
+  left: 14px;
+  z-index: 12;
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(17, 28, 24, 0.88);
+  border: 1px solid var(--border);
+}
+.overlay-pill {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.overlay-pill.is-active {
+  background: var(--primary);
+  color: #052016;
+}
+
+.bulk-check {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 2px solid #34d399;
+  background: #0b1210;
+  display: grid;
+  place-items: center;
+  color: #052016;
+}
+.bulk-check.checked { background: #34d399; }
+
+.drawer-tabs-4 { grid-template-columns: repeat(4, 1fr); }
+
+.progress-track {
+  margin-top: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+.progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #a855f7, #34d399);
+}
+
+.task-card { transition: border-color 0.15s; }
+.task-card:hover { border-color: var(--primary); }
+.task-high { border-left: 3px solid #ef4444; }
+.task-medium { border-left: 3px solid #f59e0b; }
+.task-low { border-left: 3px solid #38bdf8; }
+.task-title { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; font-size: 13px; }
+
+.weather-hero {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+}
+.weather-temp { font-size: 32px; font-weight: 800; line-height: 1; }
+.weather-stats { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); text-align: right; }
+.city-search { display: flex; gap: 6px; }
+
+.product-picker {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.product-chip {
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: #0d1613;
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.product-chip.is-active {
+  border-color: #34d399;
+  background: rgba(16, 185, 129, 0.16);
+}
+
+.timelapse-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.timelapse-item {
+  position: relative;
+  aspect-ratio: 1;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+.timelapse-item img { width: 100%; height: 100%; object-fit: cover; }
+.timelapse-tag {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.72);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.qr-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 12px;
+}
+.qr-card {
+  background: #fff;
+  color: #111;
+  border-radius: 10px;
+  padding: 10px;
+  text-align: center;
+  border: 1px solid #ddd;
+}
+.qr-card img { width: 120px; height: 120px; display: block; margin: 0 auto 6px; }
+.qr-title { font-weight: 800; font-size: 13px; }
+.qr-sub { font-size: 11px; color: #444; }
+.qr-meta { font-size: 10px; color: #666; margin-top: 2px; }
+
+@media print {
+  body * { visibility: hidden; }
+  .qr-print-modal, .qr-print-modal * { visibility: visible; }
+  .qr-print-modal { position: fixed; inset: 0; background: #fff; border: none; max-height: none; width: 100% !important; }
+  .no-print { display: none !important; }
+}

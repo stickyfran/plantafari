@@ -332,6 +332,38 @@ impl TuyaClient {
         self.signed_request("GET", &path, "", true).await
     }
 
+    /// Reads temperature (°C) and humidity (%) from a Tuya Zigbee/Wi-Fi climate sensor
+    pub async fn read_climate_sensor(&self, device_id: &str) -> Result<(f64, f64), String> {
+        let status = self.get_device_status(device_id).await?;
+        let arr = status
+            .as_array()
+            .ok_or("Respuesta inesperada del sensor Tuya")?;
+
+        let mut temp: Option<f64> = None;
+        let mut rh: Option<f64> = None;
+
+        for item in arr {
+            let code = item.get("code").and_then(|v| v.as_str()).unwrap_or("");
+            let val = item.get("value").and_then(|v| v.as_f64());
+            if let Some(v) = val {
+                match code {
+                    "va_temperature" | "temp_current" | "temperature" => {
+                        temp = Some(if v > 80.0 || v < -40.0 { v / 10.0 } else { v });
+                    }
+                    "va_humidity" | "humidity_value" | "humidity" => {
+                        rh = Some(if v > 100.0 { v / 10.0 } else { v });
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        match (temp, rh) {
+            (Some(t), Some(h)) => Ok((t, h)),
+            _ => Err("No se encontraron lecturas de temperatura/humedad en este dispositivo Tuya".to_string()),
+        }
+    }
+
     pub async fn set_device_switch(&self, device_id: &str, on: bool) -> Result<Value, String> {
         let path = format!("/v1.0/devices/{}/commands", device_id);
         let body_switch1 = json!({ "commands": [{ "code": "switch_1", "value": on }] }).to_string();

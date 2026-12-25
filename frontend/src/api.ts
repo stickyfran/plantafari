@@ -1,13 +1,105 @@
-import type { Plant, PlantDetail, TuyaStatus, Zone, ZoneElement } from './types';
+import type {
+  ClimateLog,
+  GeoSearchResult,
+  PestGuideEntry,
+  Plant,
+  PlantDetail,
+  Product,
+  StrainCatalogEntry,
+  TodayTask,
+  TuyaStatus,
+  WeatherSnapshot,
+  Zone,
+  ZoneElement,
+} from './types';
+
+const OFFLINE_QUEUE_KEY = 'plantafari_offline_queue_v1';
+
+interface QueuedOp {
+  url: string;
+  method: string;
+  body?: string;
+  queuedAt: number;
+}
+
+export function getOfflineQueueCount(): number {
+  try {
+    const raw = localStorage.getItem(OFFLINE_QUEUE_KEY);
+    return raw ? (JSON.parse(raw) as QueuedOp[]).length : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function enqueueOffline(url: string, method: string, body?: string) {
+  try {
+    const raw = localStorage.getItem(OFFLINE_QUEUE_KEY);
+    const list: QueuedOp[] = raw ? JSON.parse(raw) : [];
+    list.push({ url, method, body, queuedAt: Date.now() });
+    localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(list));
+    window.dispatchEvent(new CustomEvent('plantafari:queue-changed'));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export async function flushOfflineQueue(): Promise<number> {
+  let synced = 0;
+  try {
+    const raw = localStorage.getItem(OFFLINE_QUEUE_KEY);
+    if (!raw) return 0;
+    const list: QueuedOp[] = JSON.parse(raw);
+    if (list.length === 0) return 0;
+    const remaining: QueuedOp[] = [];
+    for (const op of list) {
+      try {
+        const res = await fetch(op.url, {
+          method: op.method,
+          headers: { 'Content-Type': 'application/json' },
+          body: op.body,
+        });
+        if (res.ok || res.status < 500) {
+          synced++;
+        } else {
+          remaining.push(op);
+        }
+      } catch {
+        remaining.push(op);
+      }
+    }
+    localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(remaining));
+    window.dispatchEvent(new CustomEvent('plantafari:queue-changed'));
+  } catch {
+    // ignore
+  }
+  return synced;
+}
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    headers: {
-      ...(options?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
-      ...options?.headers,
-    },
-    ...options,
-  });
+  const method = (options?.method || 'GET').toUpperCase();
+  const isMutation = method !== 'GET' && !(options?.body instanceof FormData);
+
+  if (isMutation && typeof navigator !== 'undefined' && !navigator.onLine) {
+    enqueueOffline(url, method, typeof options?.body === 'string' ? options.body : undefined);
+    throw new Error('Sin conexión: acción guardada en cola offline para sincronizar al volver.');
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      headers: {
+        ...(options?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+        ...options?.headers,
+      },
+      ...options,
+    });
+  } catch (err) {
+    if (isMutation) {
+      enqueueOffline(url, method, typeof options?.body === 'string' ? options.body : undefined);
+      throw new Error('Sin conexión con el servidor: guardado en cola offline.');
+    }
+    throw err;
+  }
 
   if (res.status === 204) {
     return undefined as T;
@@ -21,7 +113,25 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  // Zones
+  // Today & Knowledge
+  getToday: () => request<TodayTask[]>('/api/today'),
+  getPestGuide: () => request<PestGuideEntry[]>('/api/knowledge/pests'),
+  getStrainCatalog: () => request<StrainCatalogEntry[]>('/api/knowledge/strains'),
+
+  // Weather
+  getWeather: (refresh = false) =>
+    request<WeatherSnapshot>(`/api/weather${refresh ? '?refresh=true' : ''}`),
+  searchWeatherCity: (q: string) =>
+    request<GeoSearchResult[]>(`/api/weather/search?q=${encodeURIComponent(q)}`),
+  updateWeatherSettings: (body: { city_name: string; latitude: number; longitude: number; timezone: string }) =>
+    request<unknown>('/api/weather/settings', { method: 'PUT', body: JSON.stringify(body) }),
+
+  // Products
+  listProducts: () => request<Product[]>('/api/products'),
+  createProduct: (body: Partial<Product> & { brand: string; name: string; category: string }) =>
+    request<Product>('/api/products', { method: 'POST', body: JSON.stringify(body) }),
+
+  // Zones & Climate
   listZones: () => request<Zone[]>('/api/zones'),
   createZone: (body: Partial<Zone> & { name: string }) =>
     request<Zone>('/api/zones', { method: 'POST', body: JSON.stringify(body) }),
@@ -29,6 +139,11 @@ export const api = {
     request<Zone>(`/api/zones/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteZone: (id: number) =>
     request<void>(`/api/zones/${id}`, { method: 'DELETE' }),
+  listZoneClimate: (zoneId: number) => request<ClimateLog[]>(`/api/zones/${zoneId}/climate`),
+  logZoneClimate: (zoneId: number, body: { temp_c: number; rh_pct: number; leaf_offset_c?: number }) =>
+    request<ClimateLog>(`/api/zones/${zoneId}/climate`, { method: 'POST', body: JSON.stringify(body) }),
+  syncZoneTuyaSensor: (zoneId: number) =>
+    request<ClimateLog>(`/api/zones/${zoneId}/climate/sync-tuya`, { method: 'POST' }),
 
   // Zone elements
   createElement: (zoneId: number, body: Partial<ZoneElement> & { element_type: string; x: number; y: number }) =>
@@ -38,9 +153,16 @@ export const api = {
   deleteElement: (zoneId: number, elemId: number) =>
     request<void>(`/api/zones/${zoneId}/elements/${elemId}`, { method: 'DELETE' }),
 
-  // Plants
-  listPlants: (zoneId?: number) =>
-    request<Plant[]>(zoneId ? `/api/plants?zone_id=${zoneId}` : '/api/plants'),
+  // Plants & Bulk
+  listPlants: (zoneId?: number, includeArchived = false) => {
+    const params = new URLSearchParams();
+    if (zoneId) params.set('zone_id', String(zoneId));
+    if (includeArchived) params.set('include_archived', 'true');
+    const qs = params.toString();
+    return request<Plant[]>(`/api/plants${qs ? `?${qs}` : ''}`);
+  },
+  bulkAction: (body: Record<string, unknown>) =>
+    request<{ ok: boolean; updated: number }>('/api/plants/bulk', { method: 'POST', body: JSON.stringify(body) }),
   getPlantDetail: (id: number) => request<PlantDetail>(`/api/plants/${id}`),
   createPlant: (body: Record<string, unknown>) =>
     request<Plant>('/api/plants', { method: 'POST', body: JSON.stringify(body) }),
@@ -48,19 +170,31 @@ export const api = {
     request<Plant>(`/api/plants/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   updatePlantPosition: (id: number, body: { x: number; y: number; zone_id?: number; size?: number }) =>
     request<Plant>(`/api/plants/${id}/position`, { method: 'PATCH', body: JSON.stringify(body) }),
-  uploadPlantPhoto: (id: number, file: File) => {
+  uploadPlantPhoto: (id: number, file: File, caption = '') => {
     const form = new FormData();
     form.append('photo', file);
+    if (caption) form.append('caption', caption);
     return request<Plant>(`/api/plants/${id}/photo`, { method: 'POST', body: form });
   },
   deletePlant: (id: number) =>
     request<void>(`/api/plants/${id}`, { method: 'DELETE' }),
 
   // Plant actions
-  waterPlant: (id: number, body: { amount_ml?: number | null; ph?: number | null; ec?: number | null; notes?: string }) =>
-    request<PlantDetail>(`/api/plants/${id}/water`, { method: 'POST', body: JSON.stringify(body) }),
-  feedPlant: (id: number, body: { product_name: string; dose?: string; notes?: string }) =>
-    request<PlantDetail>(`/api/plants/${id}/feed`, { method: 'POST', body: JSON.stringify(body) }),
+  waterPlant: (
+    id: number,
+    body: {
+      amount_ml?: number | null;
+      ph?: number | null;
+      ec?: number | null;
+      runoff_ph?: number | null;
+      runoff_ec?: number | null;
+      notes?: string;
+    },
+  ) => request<PlantDetail>(`/api/plants/${id}/water`, { method: 'POST', body: JSON.stringify(body) }),
+  feedPlant: (
+    id: number,
+    body: { product_name: string; dose?: string; notes?: string; product_id?: number; used_ml?: number },
+  ) => request<PlantDetail>(`/api/plants/${id}/feed`, { method: 'POST', body: JSON.stringify(body) }),
   changeStage: (id: number, body: { stage: string; started_at?: string }) =>
     request<PlantDetail>(`/api/plants/${id}/stage`, { method: 'POST', body: JSON.stringify(body) }),
   logPruning: (id: number, body: { prune_type: string; notes?: string; clear_needs_pruning?: boolean }) =>
@@ -71,6 +205,16 @@ export const api = {
     request<PlantDetail>(`/api/plants/${id}/pests`, { method: 'POST', body: JSON.stringify(body) }),
   updatePest: (id: number, pestId: number, body: { status?: string; treatment?: string; severity?: string; notes?: string }) =>
     request<PlantDetail>(`/api/plants/${id}/pests/${pestId}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  logIpm: (id: number, body: { product_name: string; method?: string; repeat_every_days?: number; notes?: string }) =>
+    request<PlantDetail>(`/api/plants/${id}/ipm`, { method: 'POST', body: JSON.stringify(body) }),
+  logTransplant: (id: number, body: { to_pot_liters: number; pot_type?: string; substrate?: string; notes?: string }) =>
+    request<PlantDetail>(`/api/plants/${id}/transplant`, { method: 'POST', body: JSON.stringify(body) }),
+  logHarvest: (id: number, body: Record<string, unknown>) =>
+    request<PlantDetail>(`/api/plants/${id}/harvest`, { method: 'POST', body: JSON.stringify(body) }),
+  createCuringJar: (id: number, body: Record<string, unknown>) =>
+    request<PlantDetail>(`/api/plants/${id}/jars`, { method: 'POST', body: JSON.stringify(body) }),
+  burpJar: (jarId: number, body: { internal_rh?: number | null; notes?: string }) =>
+    request<{ ok: boolean }>(`/api/jars/${jarId}/burp`, { method: 'POST', body: JSON.stringify(body) }),
 
   // Tuya / Lights
   getTuyaStatus: () => request<TuyaStatus>('/api/tuya/status'),
